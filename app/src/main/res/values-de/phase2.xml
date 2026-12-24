@@ -1,0 +1,7 @@
+<resources>
+	<string name="tls_validation_error">Sichere Verbindung fehlgeschlagen. Prüfe Zertifikat, Hostnamen und Gerätezeit.</string>
+	<string name="restore_report">Wiederhergestellt: %1$s\nÜbersprungene Einträge: %2$d\nFehlgeschlagen oder ausstehend: %3$s</string>
+	<string name="restore_version">Diese Backup-Formatversion wird nicht unterstützt.</string>
+	<string name="restore_invalid">Das Backup ist unvollständig, beschädigt oder enthält ungültige Daten.</string>
+	<string name="restore_storage_error">Wiederherstellung fehlgeschlagen. Prüfe Dateizugriff und freien Speicher.</string>
+</resources>

@@ -10,7 +10,6 @@ import android.widget.Toast
 import androidx.annotation.CheckResult
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.documentfile.provider.DocumentFile
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -63,18 +62,13 @@ class BackupService : BaseBackupRestoreService() {
 				null
 			}
 			try {
-				ZipOutputStream(contentResolver.openOutputStream(destination)).use { output ->
+				val stream = contentResolver.openOutputStream(destination) ?: throw FileNotFoundException()
+				ZipOutputStream(stream).use { output ->
 					repository.createBackup(output, progress)
 				}
-			} catch (e: Throwable) {
-				try {
-					DocumentFile.fromSingleUri(applicationContext, destination)?.delete()
-				} catch (e2: Throwable) {
-					e.addSuppressed(e2)
-				}
-				throw e
+			} finally {
+				progressUpdateJob?.cancelAndJoin()
 			}
-			progressUpdateJob?.cancelAndJoin()
 			contentResolver.notifyChange(destination, null)
 			showResultNotification(destination, CompositeResult.success())
 			withContext(Dispatchers.Main) {

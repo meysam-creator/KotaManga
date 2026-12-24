@@ -13,8 +13,8 @@ fun searchSuggestionSourceAD(
 	{ inflater, parent -> ItemSearchSuggestionSourceBinding.inflate(inflater, parent, false) },
 ) {
 
-	binding.switchLocal.setOnCheckedChangeListener { _, isChecked ->
-		listener.onSourceToggle(item.source, isChecked)
+	binding.switchLocal.setOnClickListener {
+		listener.onSourceToggle(item.source, binding.switchLocal.isChecked)
 	}
 	binding.root.setOnClickListener {
 		listener.onSourceClick(item.source)

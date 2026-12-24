@@ -46,7 +46,6 @@ abstract class CoroutineIntentService : BaseService() {
 			} catch (e: CancellationException) {
 				throw e
 			} catch (e: Throwable) {
-				e.printStackTraceDebug()
 				intentJobContext.onError(e)
 			} finally {
 				intentJobContext.stop()

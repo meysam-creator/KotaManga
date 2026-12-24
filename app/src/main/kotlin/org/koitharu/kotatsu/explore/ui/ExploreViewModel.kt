@@ -117,13 +117,13 @@ class ExploreViewModel @Inject constructor(
 
 	fun setSourcesPinned(sources: Collection<MangaSource>, isPinned: Boolean) {
 		launchJob(Dispatchers.Default) {
-			sourcesRepository.setIsPinned(sources, isPinned)
+			val rollback = sourcesRepository.setIsPinned(sources, isPinned)
 			val message = if (sources.size == 1) {
 				if (isPinned) R.string.source_pinned else R.string.source_unpinned
 			} else {
 				if (isPinned) R.string.sources_pinned else R.string.sources_unpinned
 			}
-			onActionDone.call(ReversibleAction(message, null))
+			onActionDone.call(ReversibleAction(message, rollback))
 		}
 	}
 

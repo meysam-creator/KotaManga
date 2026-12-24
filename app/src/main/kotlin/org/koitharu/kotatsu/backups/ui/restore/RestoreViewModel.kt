@@ -6,21 +6,16 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.runInterruptible
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.decodeFromStream
-import org.koitharu.kotatsu.backups.data.model.BackupIndex
+import kotlinx.coroutines.withContext
+import org.koitharu.kotatsu.backups.data.BackupArchive
 import org.koitharu.kotatsu.backups.domain.BackupSection
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.ui.BaseViewModel
-import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toUriOrNull
 import java.io.FileNotFoundException
-import java.io.InputStream
 import java.util.Date
 import java.util.EnumMap
 import java.util.EnumSet
-import java.util.zip.ZipInputStream
 import javax.inject.Inject
 
 @HiltViewModel
@@ -42,23 +37,12 @@ class RestoreViewModel @Inject constructor(
 	}
 
 	private suspend fun loadBackupInfo() {
-		val sections = runInterruptible(Dispatchers.IO) {
+		val sections = withContext(Dispatchers.IO) {
 			if (uri == null) throw FileNotFoundException()
-			ZipInputStream(contentResolver.openInputStream(uri)).use { stream ->
-				val result = EnumSet.noneOf(BackupSection::class.java)
-				var entry = stream.nextEntry
-				while (entry != null) {
-					val s = BackupSection.of(entry)
-					if (s != null) {
-						result.add(s)
-						if (s == BackupSection.INDEX) {
-							backupDate.value = stream.readDate()
-						}
-					}
-					stream.closeEntry()
-					entry = stream.nextEntry
-				}
-				result
+			(contentResolver.openInputStream(uri) ?: throw FileNotFoundException()).use { input ->
+				val archive = BackupArchive.read(input, BackupSection.entries.toSet())
+				backupDate.value = Date(archive.createdAt)
+				archive.entries.keys
 			}
 		}
 		availableEntries.value = BackupSection.entries.mapNotNull { entry ->
@@ -102,11 +86,4 @@ class RestoreViewModel @Inject constructor(
 			}
 		}
 	}
-
-	private fun InputStream.readDate(): Date? = runCatching {
-		val index = Json.decodeFromStream<List<BackupIndex>>(this)
-		Date(index.single().createdAt)
-	}.onFailure { e ->
-		e.printStackTraceDebug()
-	}.getOrNull()
 }

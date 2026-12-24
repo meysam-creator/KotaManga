@@ -32,12 +32,19 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 	}
 
 	override fun IntentJobContext.onError(error: Throwable) {
+		if (isRestoreService && !applicationContext.checkNotificationPermission(CHANNEL_ID)) {
+			android.os.Handler(mainLooper).post {
+				android.widget.Toast.makeText(applicationContext, error.restoreMessage(resources), android.widget.Toast.LENGTH_LONG).show()
+			}
+			return
+		}
 		showResultNotification(null, CompositeResult.failure(error))
 	}
 
 	protected fun IntentJobContext.showResultNotification(
 		fileUri: Uri?,
 		result: CompositeResult,
+		summary: String? = null,
 	) {
 		if (!applicationContext.checkNotificationPermission(CHANNEL_ID)) {
 			return
@@ -67,13 +74,14 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 			result.isAllFailed || !isRestoreService -> {
 				val title = getString(if (isRestoreService) R.string.data_not_restored else R.string.error_occurred)
 				val message = result.failures.joinToString("\n") {
-					it.getDisplayMessage(applicationContext.resources)
+					if (isRestoreService) it.restoreMessage(resources) else it.getDisplayMessage(applicationContext.resources)
 				}
 				notification
-					.setContentText(if (isRestoreService) getString(R.string.data_not_restored_text) else message)
+					.setContentTitle(title)
+					.setContentText(message)
 					.setBigText(title, message)
 					.setSmallIcon(android.R.drawable.stat_notify_error)
-				result.failures.firstNotNullOfOrNull { error ->
+				if (!isRestoreService) result.failures.firstNotNullOfOrNull { error ->
 					ErrorReporterReceiver.getNotificationAction(applicationContext, error, startId, notificationTag)
 				}?.let { action ->
 					notification.addAction(action)
@@ -86,6 +94,9 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 					.setContentText(getString(R.string.data_restored_with_errors))
 					.setSmallIcon(R.drawable.ic_stat_done)
 			}
+		}
+		if (summary != null) {
+			notification.setContentText(summary).setBigText(getString(R.string.restoring_backup), summary)
 		}
 		notification.setContentIntent(
 			PendingIntentCompat.getActivity(
@@ -133,4 +144,13 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 			NotificationManagerCompat.from(context).createNotificationChannel(channel)
 		}
 	}
+}
+
+internal fun Throwable.restoreMessage(resources: android.content.res.Resources): String = when (this) {
+	is org.koitharu.kotatsu.backups.data.UnsupportedBackupVersion -> resources.getString(R.string.restore_version)
+	is org.koitharu.kotatsu.core.exceptions.BadBackupFormatException,
+	is java.util.zip.ZipException, is java.io.EOFException -> resources.getString(R.string.restore_invalid)
+	is SecurityException, is java.io.FileNotFoundException -> resources.getString(R.string.no_access_to_file)
+	is android.database.sqlite.SQLiteFullException -> resources.getString(R.string.error_no_space_left)
+	else -> resources.getString(R.string.restore_storage_error)
 }

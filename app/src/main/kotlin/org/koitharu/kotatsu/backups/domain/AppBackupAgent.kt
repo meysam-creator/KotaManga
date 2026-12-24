@@ -19,7 +19,7 @@ import java.io.File
 import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.util.EnumSet
-import java.util.zip.ZipInputStream
+import java.io.IOException
 import java.util.zip.ZipOutputStream
 
 class AppBackupAgent : BackupAgent() {
@@ -37,27 +37,30 @@ class AppBackupAgent : BackupAgent() {
 	) = Unit
 
 	override fun onFullBackup(data: FullBackupDataOutput) {
-		super.onFullBackup(data)
-		val file = createBackupFile(
-			this,
-			BackupRepository(
-				database = MangaDatabase(context = applicationContext),
-				settings = AppSettings(applicationContext),
-				tapGridSettings = TapGridSettings(applicationContext),
-				mangaSourcesRepository = MangaSourcesRepository(
-					context = applicationContext,
-					db = MangaDatabase(context = applicationContext),
-					settings = AppSettings(applicationContext),
-				),
-				savedFiltersRepository = SavedFiltersRepository(
-					context = applicationContext,
-				),
-			),
-		)
+		withRepository { repository ->
+			val file = createBackupFile(this, repository)
+			try {
+				fullBackupFile(file, data)
+			} finally {
+				file.delete()
+			}
+		}
+	}
+
+	private fun withRepository(action: (BackupRepository) -> Unit) {
+		val context = applicationContext
+		val db = MangaDatabase(context)
 		try {
-			fullBackupFile(file, data)
+			val settings = AppSettings(context)
+			action(BackupRepository(
+				database = db,
+				settings = settings,
+				tapGridSettings = TapGridSettings(context),
+				mangaSourcesRepository = MangaSourcesRepository(context = context, db = db, settings = settings),
+				savedFiltersRepository = SavedFiltersRepository(context),
+			))
 		} finally {
-			file.delete()
+			db.close()
 		}
 	}
 
@@ -69,51 +72,38 @@ class AppBackupAgent : BackupAgent() {
 		mode: Long,
 		mtime: Long
 	) {
-		if (destination?.name?.endsWith(".bk.zip") == true) {
-			restoreBackupFile(
-				data.fileDescriptor,
-				size,
-				BackupRepository(
-					database = MangaDatabase(applicationContext),
-					settings = AppSettings(applicationContext),
-					tapGridSettings = TapGridSettings(applicationContext),
-					mangaSourcesRepository = MangaSourcesRepository(
-						context = applicationContext,
-						db = MangaDatabase(context = applicationContext),
-						settings = AppSettings(applicationContext),
-					),
-					savedFiltersRepository = SavedFiltersRepository(
-						context = applicationContext,
-					),
-				),
-			)
-			destination.delete()
+		// Never let an older system snapshot overwrite raw preferences or database files.
+		if (destination?.name?.endsWith(".bk.zip") == true && type == TYPE_FILE) {
+			withRepository { restoreBackupFile(data.fileDescriptor, size, it) }
 		} else {
-			super.onRestoreFile(data, size, destination, type, mode, mtime)
+			ByteStreams.skipFully(FileInputStream(data.fileDescriptor), size)
 		}
 	}
 
 	@VisibleForTesting
 	fun createBackupFile(context: Context, repository: BackupRepository): File {
-		val file = BackupUtils.createTempFile(context)
-		ZipOutputStream(file.outputStream()).use { output ->
-			runBlocking {
-				repository.createBackup(output, null)
+		val dir = File(context.filesDir, "system-backup").apply { mkdirs() }
+		val file = File.createTempFile("snapshot-", ".bk.zip", dir)
+		var complete = false
+		try {
+			ZipOutputStream(file.outputStream()).use { output ->
+				runBlocking { repository.createBackup(output, null) }
 			}
+			complete = true
+			return file
+		} finally {
+			if (!complete) file.delete()
 		}
-		return file
 	}
 
 	@VisibleForTesting
 	fun restoreBackupFile(fd: FileDescriptor, size: Long, repository: BackupRepository) {
-		ZipInputStream(ByteStreams.limit(FileInputStream(fd), size)).use { input ->
+		ByteStreams.limit(FileInputStream(fd), size).use { input ->
 			val sections = EnumSet.allOf(BackupSection::class.java)
-			// managed externally
-			sections.remove(BackupSection.SETTINGS)
-			sections.remove(BackupSection.SETTINGS_READER_GRID)
-			runBlocking {
-				repository.restoreBackup(input, sections, null)
+			val report = runBlocking {
+				repository.restoreBackup(input, sections, null, allowMissing = true)
 			}
+			if (report.failed.isNotEmpty()) throw IOException("Incomplete restore")
 		}
 	}
 }

@@ -54,10 +54,6 @@
         android:title="@string/images_proxy_title"
         app:useSimpleSummaryProvider="true" />
 
-    <SwitchPreferenceCompat
-        android:key="ssl_bypass"
-        android:summary="@string/ignore_ssl_errors_summary"
-        android:title="@string/ignore_ssl_errors" />
 
     <SwitchPreferenceCompat
         android:key="no_offline"

@@ -17,7 +17,10 @@ data class SearchResultsListModel(
 	val sortOrder: SortOrder?,
 	val list: List<MangaListModel>,
 	val error: Throwable?,
+	val unsupported: Boolean = false,
 ) : ListModel {
+
+	val isEmptyResult get() = list.isEmpty() && error == null && !unsupported
 
 	fun getTitle(context: Context): String = if (titleResId != 0) {
 		context.getString(titleResId)

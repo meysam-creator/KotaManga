@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.download.ui.worker
 
+import org.koitharu.kotatsu.core.network.requiresIntervention
+import kotlinx.coroutines.ensureActive
 import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.content.Context
@@ -84,7 +86,6 @@ import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.domain.MangaLock
 import org.koitharu.kotatsu.local.domain.model.LocalManga
-import org.koitharu.kotatsu.parsers.exception.TooManyRequestExceptions
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.model.MangaSource
@@ -315,10 +316,12 @@ class DownloadWorker @AssistedInject constructor(
 			try {
 				return block()
 			} catch (e: IOException) {
-				val retryDelay = if (e is TooManyRequestExceptions) {
-					e.getRetryDelay()
-				} else {
-					DOWNLOAD_ERROR_DELAY
+				kotlinx.coroutines.currentCoroutineContext().ensureActive()
+				// Pause instead of replaying a rate-limited or permanent failure.
+				val retryDelay = when {
+					e.requiresIntervention() || e is java.io.FileNotFoundException -> -1L
+					e is org.jsoup.HttpStatusException && e.statusCode != 408 && e.statusCode !in 500..504 -> -1L
+					else -> DOWNLOAD_ERROR_DELAY
 				}
 				if (countDown <= 0 || retryDelay < 0 || retryDelay > MAX_RETRY_DELAY) {
 					val pausingHandle = PausingHandle.current()

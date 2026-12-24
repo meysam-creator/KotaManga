@@ -8,14 +8,12 @@ import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.contains
-import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.parsers.util.almostEquals
 import org.koitharu.kotatsu.parsers.util.levenshteinDistance
-import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 
 private const val MATCH_THRESHOLD_DEFAULT = 0.2f
 
@@ -26,11 +24,18 @@ class SearchV2Helper @AssistedInject constructor(
 	private val settings: AppSettings,
 ) {
 
+	private val repository by lazy { mangaRepositoryFactory.create(source) }
+
+	val allowed: Boolean get() = !settings.isNsfwContentDisabled || !source.isNsfw()
+
+	fun supports(kind: SearchKind): Boolean = kind == SearchKind.TAG ||
+		repository.filterCapabilities.isSearchSupported ||
+		(kind == SearchKind.AUTHOR && repository.filterCapabilities.isAuthorSearchSupported)
+
 	suspend operator fun invoke(query: String, kind: SearchKind): SearchResults? {
-		if (settings.isNsfwContentDisabled && source.isNsfw()) {
+		if (!allowed) {
 			return null
 		}
-		val repository = mangaRepositoryFactory.create(source)
 		val listFilter = repository.getFilter(query, kind) ?: return null
 		val sortOrder = repository.getSortOrder(kind)
 		val list = repository.getList(0, sortOrder, listFilter)
@@ -60,12 +65,8 @@ class SearchV2Helper @AssistedInject constructor(
 		}
 
 		SearchKind.TAG -> {
-			val tags = this@SearchV2Helper.dataRepository.findTags(this.source) + runCatchingCancellable {
-				this@getFilter.getFilterOptions().availableTags
-			}.onFailure { e ->
-				e.printStackTraceDebug()
-			}.getOrDefault(emptySet())
-			val tag = tags.find { x -> x.title.equals(query, ignoreCase = true) }
+			val tag = dataRepository.findTags(source).find { it.title.equals(query, ignoreCase = true) }
+				?: getFilterOptions().availableTags.find { it.title.equals(query, ignoreCase = true) }
 			if (tag != null) {
 				MangaListFilter(tags = setOf(tag))
 			} else {

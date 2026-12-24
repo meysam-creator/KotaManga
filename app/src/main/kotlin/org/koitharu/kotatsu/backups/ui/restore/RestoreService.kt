@@ -26,7 +26,7 @@ import org.koitharu.kotatsu.core.util.ext.toUriOrNull
 import org.koitharu.kotatsu.core.util.ext.withPartialWakeLock
 import org.koitharu.kotatsu.core.util.progress.Progress
 import java.io.FileNotFoundException
-import java.util.zip.ZipInputStream
+import org.koitharu.kotatsu.core.util.CompositeResult
 import javax.inject.Inject
 import androidx.appcompat.R as appcompatR
 
@@ -61,11 +61,27 @@ class RestoreService : BaseBackupRestoreService() {
 			} else {
 				null
 			}
-			val result = ZipInputStream(contentResolver.openInputStream(source)).use { input ->
-				repository.restoreBackup(input, sections, progress)
+			val report = try {
+				(contentResolver.openInputStream(source) ?: throw FileNotFoundException()).use { input ->
+					repository.restoreBackup(input, sections, progress)
+				}
+			} finally {
+				progressUpdateJob?.cancelAndJoin()
 			}
-			progressUpdateJob?.cancelAndJoin()
-			showResultNotification(source, result)
+			fun labels(items: Set<BackupSection>) = items.joinToString { section ->
+				getString(BackupSectionModel(section, true, true).titleResId)
+			}.ifEmpty { "—" }
+			val summary = getString(R.string.restore_report, labels(report.completed), report.skipped, labels(report.failed))
+			val result = if (report.failed.isEmpty()) CompositeResult.success() else {
+				val failure = CompositeResult.failure(java.io.IOException())
+				if (report.completed.isEmpty()) failure else CompositeResult.success() + failure
+			}
+			showResultNotification(null, result, summary)
+			if (!checkNotificationPermission(CHANNEL_ID)) {
+				kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+					android.widget.Toast.makeText(applicationContext, summary, android.widget.Toast.LENGTH_LONG).show()
+				}
+			}
 		}
 	}
 

@@ -8,17 +8,17 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.UnknownMangaSource
@@ -26,16 +26,12 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.core.util.ext.append
-import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toLocale
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.MangaListMapper
-import org.koitharu.kotatsu.list.ui.model.ButtonFooter
-import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListModel
-import org.koitharu.kotatsu.list.ui.model.LoadingFooter
 import org.koitharu.kotatsu.list.ui.model.LoadingState
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaParserSource
@@ -45,8 +41,6 @@ import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchV2Helper
 import java.util.Locale
 import javax.inject.Inject
-
-private const val MAX_PARALLELISM = 4
 
 @HiltViewModel
 class SearchViewModel @Inject constructor(
@@ -58,44 +52,17 @@ class SearchViewModel @Inject constructor(
 	private val favouritesRepository: FavouritesRepository,
 ) : BaseViewModel() {
 
-	val query = savedStateHandle.get<String>(AppRouter.KEY_QUERY).orEmpty()
+	val query = savedStateHandle.get<String>(AppRouter.KEY_QUERY).orEmpty().trim()
 	val kind = savedStateHandle.get<SearchKind>(AppRouter.KEY_KIND) ?: SearchKind.SIMPLE
 
-	private var includeDisabledSources = MutableStateFlow(false)
-	private var pinnedOnly = MutableStateFlow(false)
-	private var hideEmpty = MutableStateFlow(false)
+	private val phase = MutableStateFlow(SearchPhase.LOADING)
+	private val hideEmpty = MutableStateFlow(false)
 	private val results = MutableStateFlow<List<SearchResultsListModel>>(emptyList())
-
+	private var pinnedOnly = false
 	private var searchJob: Job? = null
 
-	val list: StateFlow<List<ListModel>> = combine(
-		results,
-		isLoading.dropWhile { !it },
-		includeDisabledSources,
-		hideEmpty,
-	) { list, loading, includeDisabled, hideEmptyVal ->
-		val filteredList = if (hideEmptyVal) {
-			list.filter { it.list.isNotEmpty() }
-		} else {
-			list
-		}
-		when {
-			filteredList.isEmpty() -> listOf(
-				when {
-					loading -> LoadingState
-					else -> EmptyState(
-						icon = R.drawable.ic_empty_common,
-						textPrimary = R.string.nothing_found,
-						textSecondary = R.string.text_search_holder_secondary,
-						actionStringRes = 0,
-					)
-				},
-			)
-
-			loading -> filteredList + LoadingFooter()
-			includeDisabled -> filteredList
-			else -> filteredList + ButtonFooter(R.string.search_disabled_sources)
-		}
+	val list: StateFlow<List<ListModel>> = combine(results, phase, hideEmpty) { groups, state, hide ->
+		searchRows(groups, state, hide)
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
 
 	init {
@@ -116,17 +83,13 @@ class SearchViewModel @Inject constructor(
 	}
 
 	fun retry() {
-		searchJob?.cancel()
-		results.value = emptyList()
-		includeDisabledSources.value = false
-		doSearch()
+		if (!phase.value.loading) doSearch()
 	}
 
 	fun setPinnedOnly(value: Boolean) {
-		if (pinnedOnly.value != value) {
-			pinnedOnly.value = value
-			retry()
-		}
+		if (pinnedOnly == value) return
+		pinnedOnly = value
+		doSearch()
 	}
 
 	fun setHideEmpty(value: Boolean) {
@@ -134,86 +97,87 @@ class SearchViewModel @Inject constructor(
 	}
 
 	fun continueSearch() {
-		if (includeDisabledSources.value) {
-			return
-		}
-		val prevJob = searchJob
-		searchJob = launchLoadingJob(Dispatchers.Default) {
-			includeDisabledSources.value = true
-			prevJob?.join()
-			val sources = if (pinnedOnly.value) {
-				emptyList()
-			} else {
-				sourcesRepository.getDisabledSources()
-					.sortedByDescending { it.priority() }
-			}
-			val semaphore = Semaphore(MAX_PARALLELISM)
-			sources.map { source ->
-				launch {
-					semaphore.withPermit {
-						appendResult(searchSource(source))
-					}
+		if (pinnedOnly || !phase.compareAndSet(SearchPhase.MORE, SearchPhase.EXPANDING)) return
+		searchJob = launchLoadingJob {
+			try {
+				val previous = results.value.mapTo(hashSetOf()) { it.source.name }
+				val sources = withContext(Dispatchers.Default) {
+					sourcesRepository.getDisabledSources().filterNot { it.name in previous }
+						.sortedByDescending { it.priority() }
 				}
-			}.joinAll()
+				searchSources(sources, skipUnsupported = true)
+			} finally {
+				phase.compareAndSet(SearchPhase.EXPANDING, SearchPhase.DONE)
+			}
 		}
 	}
 
 	private fun doSearch() {
-		val prevJob = searchJob
-		searchJob = launchLoadingJob(Dispatchers.Default) {
-			prevJob?.cancelAndJoin()
-			appendResult(searchHistory())
-			appendResult(searchFavorites())
-			appendResult(searchLocal())
-			val sources = if (pinnedOnly.value) {
-				sourcesRepository.getPinnedSources().toList()
-			} else {
-				sourcesRepository.getEnabledSources()
-			}
-			val semaphore = Semaphore(MAX_PARALLELISM)
-			sources.map { source ->
-				launch {
-					semaphore.withPermit {
-						appendResult(searchSource(source))
+		val previous = searchJob
+		previous?.cancel()
+		phase.value = SearchPhase.LOADING
+		results.value = emptyList()
+		val pins = pinnedOnly
+		searchJob = launchLoadingJob {
+			previous?.cancelAndJoin()
+			try {
+				coroutineScope {
+					launch { appendResult(withContext(Dispatchers.Default) { searchHistory() }) }
+					launch { appendResult(withContext(Dispatchers.Default) { searchFavorites() }) }
+					launch { appendResult(withContext(Dispatchers.Default) { searchLocal() }) }
+					val sources = withContext(Dispatchers.Default) {
+						if (pins) sourcesRepository.getPinnedSources().toList() else sourcesRepository.getEnabledSources()
+					}
+					searchSources(sources.distinctBy { it.name }, skipUnsupported = false)
+				}
+				val more = !pins && withContext(Dispatchers.Default) {
+					sourcesRepository.getDisabledSources().any { source ->
+						ensureActive()
+						runCatchingCancellable {
+							val helper = searchHelperFactory.create(source)
+							helper.allowed && helper.supports(kind)
+						}.getOrDefault(false)
 					}
 				}
-			}.joinAll()
+				phase.value = nextPhase(pins, more)
+			} finally {
+				if (searchJob == currentCoroutineContext()[Job]) {
+					phase.compareAndSet(SearchPhase.LOADING, SearchPhase.DONE)
+				}
+			}
 		}
 	}
 
-	// impl
+	private suspend fun searchSources(sources: List<MangaSource>, skipUnsupported: Boolean) {
+		sources.searchBounded { source ->
+			val group = withContext(Dispatchers.Default) { searchSource(source, skipUnsupported) }
+			appendResult(group)
+		}
+	}
 
-	private suspend fun searchSource(source: MangaSource): SearchResultsListModel? = runCatchingCancellable {
-		val searchHelper = searchHelperFactory.create(source)
-		searchHelper(query, kind)
-	}.fold(
-		onSuccess = { result ->
-			if (result == null || result.manga.isEmpty()) {
-				null
-			} else {
-				val list = mangaListMapper.toListModelList(
+	private suspend fun searchSource(source: MangaSource, skipUnsupported: Boolean): SearchResultsListModel? =
+		runCatchingCancellable {
+			val helper = searchHelperFactory.create(source)
+			if (!helper.allowed) return@runCatchingCancellable null
+			if (!helper.supports(kind)) {
+				return@runCatchingCancellable if (skipUnsupported) null else
+					SearchResultsListModel(0, source, null, null, emptyList(), null, unsupported = true)
+			}
+			val result = helper(query, kind)
+			SearchResultsListModel(
+				titleResId = 0,
+				source = source,
+				listFilter = result?.listFilter,
+				sortOrder = result?.sortOrder,
+				list = if (result == null) emptyList() else mangaListMapper.toListModelList(
 					manga = result.manga,
 					mode = ListMode.GRID,
-				)
-				SearchResultsListModel(
-					titleResId = 0,
-					source = source,
-					list = list,
-					error = null,
-					listFilter = result.listFilter,
-					sortOrder = result.sortOrder,
-				)
-			}
-		},
-		onFailure = { error ->
-			error.printStackTraceDebug()
-			if (source is MangaParserSource && source.isBroken) {
-				null
-			} else {
-				SearchResultsListModel(0, source, null, null, emptyList(), error)
-			}
-		},
-	)
+				),
+				error = null,
+			)
+		}.getOrElse { error ->
+			SearchResultsListModel(0, source, null, null, emptyList(), error)
+		}
 
 	private suspend fun searchHistory(): SearchResultsListModel? = runCatchingCancellable {
 		historyRepository.search(query, kind, Int.MAX_VALUE)
@@ -310,7 +274,8 @@ class SearchViewModel @Inject constructor(
 		},
 	)
 
-	private fun appendResult(item: SearchResultsListModel?) {
+	private suspend fun appendResult(item: SearchResultsListModel?) {
+		currentCoroutineContext().ensureActive()
 		if (item != null) {
 			results.append(item)
 		}

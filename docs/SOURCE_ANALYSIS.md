@@ -1,0 +1,40 @@
+# Quellen und Suche
+
+Stand 34f6e5232. Kotlin-Pfade beziehen sich auf app/src/main/kotlin/org/koitharu/kotatsu. Die Nummern verweisen auf [das Fehlerregister](KNOWN_ISSUES.md).
+
+## Vom Katalog zum Treffer
+
+1. **Bestand.** explore/data/MangaSourcesRepository.kt bildet allMangaSources aus MangaParserSource.entries ohne isBroken. assimilateNewSources übernimmt neue Einträge mit dem Schalter für alle Quellen. Vorhandensein im Katalog oder in Vorschlägen bedeutet keine Aktivierung. queryParserSources filtert unter anderem nach exaktem Locale. Global gibt es keinen entsprechenden allgemeinen Sprachzwang. Bei der Erweiterung priorisiert priority() die Übereinstimmung mit Locale.getDefault(), einschließlich möglicher Länderunterschiede.
+2. **Auswahl.** getEnabledSources verbindet Room-Zustand, Reihenfolge, Inhaltsvorgaben und installierte externe ContentProvider. getDisabledSources zieht aktivierte Namen vom Parserbestand ab. Bei allen aktiven Quellen bleibt nichts übrig. getPinnedSources löst dagegen nur DAO-Namen in Parser auf. Die dort fehlende Provider-Ergänzung und das fehlerhafte Zurücknehmen einer Anheftung betreffen unterschiedliche Fälle (01, 06).
+3. **Ausführung.** search/ui/multi/SearchViewModel.doSearch durchsucht nacheinander Verlauf, Favoriten und lokale Dateien, danach aktive oder nur angeheftete Quellen. Pro Quelle ein launch, maximal vier gleichzeitig im Semaphore. Reihenfolge der Gruppen folgt der Fertigstellung. retry bricht den Job ab, doSearch wartet per cancelAndJoin. continueSearch wartet auf den Vorgänger und durchsucht deaktivierte Quellen nur außerhalb des Pin-Modus. Kein globaler Vollkatalog und keine gemeinsame Rangliste.
+4. **Filter.** search/domain/SearchV2Helper.invoke prüft Inhaltsfreigabe und Fähigkeiten, lädt genau getList(0, …) und filtert erneut auf Werkebene. SIMPLE und TITLE benötigen Textsuche. Bei AUTHOR ohne Autorenunterstützung wird Text gesucht, unbekannte Autoren bleiben im Nachfilter zulässig. TAG vereinigt lokale und geladene Tags und benötigt einen namensgleichen Tag ohne Beachtung der Großschreibung. Scheitert die Optionsabfrage, bleiben nur lokale Tags. Sortierung bevorzugt RELEVANCE bzw. POPULARITY bei Tags, sonst Quellenstandard.
+5. **Titel.** SIMPLE sortiert anhand der kleineren Levenshtein-Distanz zu Haupttitel oder altTitle. TITLE verlangt zusätzlich gemäß parsers/util/String.kt eine Distanz der kleingeschriebenen Zeichenketten geteilt durch ihre mittlere Länge strikt unter 0,2. Bei „Alpha“ gegenüber „Alphi“ ist 1/5 bereits zu viel. Manga.altTitle liefert nur altTitles.firstOrNull(). Ein exakter zweiter Alias kann verloren gehen. Fuzzy-Vergleich bewertet nur bereits gelieferte Werke. Er erweitert keine Anbieterabfrage.
+6. **Darstellung.** Nicht unterstützt, gesperrt, leer und komplett herausgefiltert ergeben keine Gruppe. Exceptions werden außer bei als defekt markierten Parsern als leere Fehlergruppen abgebildet. SearchResultsAD zeigt die Meldung, hideEmpty entfernt auch solche Gruppen. Bei null Gruppen fehlt die Erweiterungsaktion (02, 03). „Mehr“ führt zur einzelnen Quelle. remotelist/ui/RemoteListViewModel entprellt Filter, beendet vorherige Jobs und hängt nach ID bereinigte Seiten an. Der nächste Offset kommt aus der bereinigten Größe. PagedMangaParser meldet dem Paginator dagegen die Rohgröße. Überlappungen und Seiten ohne neue IDs testen, bevor man fehlende Folgeseiten einem Anbieter zuschreibt.
+
+## Lokale Unterschiede
+
+HistoryRepository und FavouritesRepository verwenden für SIMPLE und TITLE SQL LIKE mit beidseitigen Wildcards auf title oder alt_title, danach Distanzsortierung. Autoren und Tags haben eigene DAO-Abfragen. Das ist weniger strikt als TITLE im Helper. LocalMangaRepository liefert nur bei Offset 0, LocalManga.isMatchesQuery berücksichtigt auch Aliasmenge und Autoren. Globale Nachfilter gelten weiterhin. Mehrfachkategorien können im Favoriten-Join Duplikate erzeugen (10). Quellenübergreifend sind verschiedene Ausgaben absichtlich unterscheidbar zu halten.
+
+SearchSuggestionViewModel nutzt debounce und mapLatest und prüft beim Speichern den Inkognitomodus. MangaSearchRepository liest Verlauf über ContentResolver, Manga über Room, dazu Autoren, Tags und zufällig ausgewählte Titelhinweise. Quellennamen ab drei Zeichen stammen aus dem Katalog. Vorschläge beweisen keinen aktuellen Netztreffer. Bei getMangaSuggestion wirkt das SQL-Limit vor Inhaltsfilter und Sortierung.
+
+## Toonily im tatsächlich referenzierten Parser
+
+Geprüft wurde der öffentliche [Quellstand 4d1e521aef](https://github.com/KotatsuApp/kotatsu-parsers/tree/4d1e521aef/src/main/kotlin/org/koitharu/kotatsu/parsers) als Archiv außerhalb des Checkouts. Kein Vergleich mit einem ausgelieferten Binärartefakt. app/build.gradle erlaubt parsersVersionOverride.
+
+| Kennung | Implementierung unter site/ | Befund |
+|---|---|---|
+| TOONILY | madara/en/Toonily.kt | Englisch, toonily.com, MadaraParser, Seitengröße 18, webtoon/, webtoon-genre/, Datum MMMM dd, yyyy |
+| TOONILY_ME | madtheme/en/ToonilyMe.kt | Englisch, toonily.me, MadthemeParser, ausdrücklich ContentType.HENTAI. Eigene Quelle mit eigenem Inhaltsfilter |
+
+**Suchpfad.** TOONILY übernimmt madara/MadaraParser.kt. Domain über ConfigKey.Domain, Textsuche unterstützt, eigene Autorensuche standardmäßig aus. withoutAjax ist false. Suchseite 0 nutzt POST an /wp-admin/admin-ajax.php mit madara_load_more und vars[s]. listUrl allein beschreibt die Suche nicht. parseMangaList sucht div.row.c-tabs-item__content, ersatzweise div.page-item-detail. Fehlen beide, liefert der Parser eine leere Liste. Damit sehen ein legitimer Nulltreffer und eine nicht erkannte HTML-Struktur für die App gleich aus. Ein fehlender erforderlicher Link innerhalb einer Karte kann stattdessen eine Exception auslösen.
+
+**Lesepfad.** getDetails berücksichtigt og:url, Alternativtitel und Inhaltskennzeichen. Kapitel über li.wp-manga-chapter oder bei asynchronem Laden standardmäßig POST unter /ajax/chapters/. getPages prüft div.main-col-inner div.reading-content, div.page-break und Hinweise auf erforderliche Anmeldung. Bild-URL und eigentlicher Abruf sind weitere Schritte. Ein Treffer beweist weder Kapitel- noch Bildzugriff.
+
+**Transport.** core/parser/ParserMangaRepository kapselt Liste, Details und Seiten mit withMirrors. Leere Collections gelten als ungültig. MirrorSwitcher setzt aktivierte Umschaltung, mehrere konfigurierte Domains und eine bekannte aktuelle Domain voraus. Keine automatische Entdeckung jeder neuen Domain. NetworkModule setzt 20/60/20 Sekunden für Verbindungsaufbau, Lesen und Schreiben. Das ist keine Gesamtfrist pro Suche. 429 behandelt RateLimitInterceptor (04). Zugriffsfehler, Anmeldung, Cloudflare, Zeitüberschreitung und echtes leeres Ergebnis getrennt erfassen. Provider laufen über ExternalPluginContentSource und eigene Fähigkeiten, darunter keine implementierten verwandten Titel im externen Repository.
+
+## Reproduktionsplan ohne Umgehung
+
+- Zuerst synthetische Repository-Antworten für aktive, deaktivierte, angeheftete und externe Quellen, 0/1/2 Seiten, mehrere Aliasnamen, Abbruch, leere Tags und 429. Anzahl vor und nach jedem Filter prüfen. Keine Suchtexte protokollieren.
+- Im Parser-Repository erlaubte, anonymisierte HTML-Fixtures für Treffer, echte Leerseite, geänderte Struktur, Kapitel und Bildcontainer getrennt testen. Änderungen am gemeinsamen MadaraParser gegen weitere Madara-Quellen absichern.
+- Nur bei erlaubtem Zugriff einen bekannten frei verfügbaren Titel zeitnah im Anbieterangebot, in der Einzelquelle und global mit identischen Inhaltsvorgaben vergleichen. Quelle, Sprache, Modus, Seite, Status und Trefferzahl festhalten. Bei Sperre anhalten. Keine alternativen Hosts zur Umgehung nutzen.
+- **Offen** bleiben Live-Verfügbarkeit, Domainwechsel, Katalog, aktuelle Selektoren und konkrete fehlende Werke. Kein Anbieter wurde live abgefragt. Für App-Filter genügt KotaManga. Für Parserkorrekturen wird KotatsuApp/kotatsu-parsers oder ein kompatibler gepflegter Fork benötigt. IDs und bestehende URLs auf Wiedererkennung prüfen.

@@ -2,7 +2,6 @@ package org.koitharu.kotatsu.list.ui.config
 
 import androidx.lifecycle.SavedStateHandle
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.runBlocking
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
@@ -12,7 +11,6 @@ import org.koitharu.kotatsu.core.util.ext.sortedByOrdinal
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment.Companion.NO_ID
 import org.koitharu.kotatsu.list.domain.ListSortOrder
-import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import javax.inject.Inject
 
 @HiltViewModel
@@ -78,7 +76,7 @@ class ListConfigViewModel @Inject constructor(
 		ListConfigSection.Updated -> null
 	}?.sortedByOrdinal()
 
-	fun getSelectedSortOrder(): ListSortOrder? = when (section) {
+	suspend fun getSelectedSortOrder(): ListSortOrder? = when (section) {
 		is ListConfigSection.Favorites -> getCategorySortOrder(section.categoryId)
 		ListConfigSection.General -> null
 		ListConfigSection.Updated -> null
@@ -105,13 +103,11 @@ class ListConfigViewModel @Inject constructor(
 		}
 	}
 
-	private fun getCategorySortOrder(id: Long): ListSortOrder = if (id == NO_ID) {
+	private suspend fun getCategorySortOrder(id: Long): ListSortOrder = if (id == NO_ID) {
 		settings.allFavoritesSortOrder
-	} else runBlocking {
-		runCatchingCancellable {
+	} else {
+		readCategoryOrder(settings.allFavoritesSortOrder) {
 			favouritesRepository.getCategory(id).order
-		}.getOrElse {
-			settings.allFavoritesSortOrder
 		}
 	}
 }

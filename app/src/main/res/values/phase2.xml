@@ -1,0 +1,7 @@
+<resources>
+	<string name="tls_validation_error">Secure connection failed. Check the certificate, host name and device clock.</string>
+	<string name="restore_report">Restored: %1$s\nSkipped entries: %2$d\nFailed or pending: %3$s</string>
+	<string name="restore_version">Unsupported backup format version.</string>
+	<string name="restore_invalid">The backup is incomplete, damaged or contains invalid data.</string>
+	<string name="restore_storage_error">Restore failed. Check file access and available storage.</string>
+</resources>

@@ -82,9 +82,10 @@ private fun Throwable.getDisplayMessageOrNull(resources: Resources): String? = w
     is UnsupportedOperationException,
         -> resources.getString(R.string.operation_not_supported)
 
+    is javax.net.ssl.SSLException, is java.security.cert.CertPathValidatorException -> resources.getString(R.string.tls_validation_error)
     is TooManyRequestExceptions -> {
         val delay = getRetryDelay()
-        val formattedTime = if (delay > 0L && delay < Long.MAX_VALUE) {
+        val formattedTime = if (delay > 0L && delay <= 86_400_000L) {
             resources.formatDurationShort(delay)
         } else {
             null
@@ -176,6 +177,9 @@ fun Throwable.getCauseUrl(): String? = when (this) {
 }
 
 private fun getHttpDisplayMessage(statusCode: Int, resources: Resources): String? = when (statusCode) {
+    HttpURLConnection.HTTP_UNAUTHORIZED -> resources.getString(R.string.auth_required)
+    HttpURLConnection.HTTP_CLIENT_TIMEOUT -> resources.getString(R.string.network_error)
+    429 -> resources.getString(R.string.too_many_requests_message)
     HttpURLConnection.HTTP_NOT_FOUND -> resources.getString(R.string.not_found_404)
     HttpURLConnection.HTTP_FORBIDDEN -> resources.getString(R.string.access_denied_403)
     HttpURLConnection.HTTP_GATEWAY_TIMEOUT -> resources.getString(R.string.network_unavailable)

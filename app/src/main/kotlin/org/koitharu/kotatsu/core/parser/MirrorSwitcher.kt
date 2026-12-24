@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.parser
 
+import org.koitharu.kotatsu.core.network.requiresIntervention
 import android.util.Log
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,6 +45,11 @@ class MirrorSwitcher @Inject constructor(
 				repository.domain = mirror
 				runCatchingCancellable {
 					loader()?.takeIfValid()
+				}.onFailure { error ->
+					if (error.requiresIntervention()) {
+						repository.domain = currentHost
+						throw error
+					}
 				}.getOrNull()?.let {
 					logd { "Found redirect for $source: $mirror" }
 					return it
@@ -53,6 +59,11 @@ class MirrorSwitcher @Inject constructor(
 				repository.domain = mirror
 				runCatchingCancellable {
 					loader()?.takeIfValid()
+				}.onFailure { error ->
+					if (error.requiresIntervention()) {
+						repository.domain = currentHost
+						throw error
+					}
 				}.getOrNull()?.let {
 					logd { "Found mirror for $source: $mirror" }
 					return it

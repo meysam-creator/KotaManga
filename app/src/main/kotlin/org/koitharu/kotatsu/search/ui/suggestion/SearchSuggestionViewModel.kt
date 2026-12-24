@@ -70,7 +70,7 @@ class SearchSuggestionViewModel @Inject constructor(
 		.flowOn(Dispatchers.Default)
 
 	fun onQueryChanged(newQuery: String) {
-		query.value = newQuery
+		query.value = newQuery.trim()
 	}
 
 	fun saveQuery(query: String) {
