@@ -1,7 +1,6 @@
 package org.koitharu.kotatsu.core.exceptions.resolve
 
 import android.content.Context
-import android.widget.Toast
 import androidx.activity.result.ActivityResultCaller
 import androidx.annotation.StringRes
 import androidx.collection.MutableScatterMap
@@ -22,10 +21,7 @@ import org.koitharu.kotatsu.core.exceptions.ProxyConfigException
 import org.koitharu.kotatsu.core.exceptions.UnsupportedSourceException
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.router
-import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.core.ui.dialog.buildAlertDialog
 import org.koitharu.kotatsu.core.util.ext.isHttpUrl
-import org.koitharu.kotatsu.core.util.ext.restartApplication
 import org.koitharu.kotatsu.details.ui.pager.EmptyMangaReason
 import org.koitharu.kotatsu.parsers.exception.AuthRequiredException
 import org.koitharu.kotatsu.parsers.exception.NotFoundException
@@ -34,17 +30,14 @@ import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.scrobbling.common.domain.ScrobblerAuthRequiredException
 import org.koitharu.kotatsu.scrobbling.common.ui.ScrobblerAuthHelper
 import org.koitharu.kotatsu.settings.sources.auth.SourceAuthActivity
-import java.security.cert.CertPathValidatorException
 import javax.inject.Inject
 import javax.inject.Provider
-import javax.net.ssl.SSLException
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
 class ExceptionResolver private constructor(
     private val host: Host,
-    private val settings: AppSettings,
     private val scrobblerAuthHelperProvider: Provider<ScrobblerAuthHelper>,
 ) {
     private val continuations = MutableScatterMap<String, Continuation<Boolean>>(1)
@@ -67,12 +60,6 @@ class ExceptionResolver private constructor(
         when (e) {
             is CloudFlareProtectedException -> resolveCF(e)
             is AuthRequiredException -> resolveAuthException(e.source)
-            is SSLException,
-            is CertPathValidatorException -> {
-                showSslErrorDialog()
-                false
-            }
-
             is InteractiveActionRequiredException -> resolveBrowserAction(e)
 
             is ProxyConfigException -> {
@@ -145,38 +132,17 @@ class ExceptionResolver private constructor(
         continuations.remove(tag)?.resume(result)
     }
 
-    private fun showSslErrorDialog() {
-        val ctx = host.context ?: return
-        if (settings.isSSLBypassEnabled) {
-            Toast.makeText(ctx, R.string.operation_not_supported, Toast.LENGTH_SHORT).show()
-            return
-        }
-        buildAlertDialog(ctx) {
-            setTitle(R.string.ignore_ssl_errors)
-            setMessage(R.string.ignore_ssl_errors_summary)
-            setPositiveButton(R.string.apply) { _, _ ->
-                settings.isSSLBypassEnabled = true
-                Toast.makeText(ctx, R.string.settings_apply_restart_required, Toast.LENGTH_LONG).show()
-                ctx.restartApplication()
-            }
-            setNegativeButton(android.R.string.cancel, null)
-        }.show()
-    }
-
     class Factory @Inject constructor(
-        private val settings: AppSettings,
         private val scrobblerAuthHelperProvider: Provider<ScrobblerAuthHelper>,
     ) {
 
         fun create(fragment: Fragment) = ExceptionResolver(
             host = Host.FragmentHost(fragment),
-            settings = settings,
             scrobblerAuthHelperProvider = scrobblerAuthHelperProvider,
         )
 
         fun create(activity: FragmentActivity) = ExceptionResolver(
             host = Host.ActivityHost(activity),
-            settings = settings,
             scrobblerAuthHelperProvider = scrobblerAuthHelperProvider,
         )
     }
@@ -234,8 +200,6 @@ class ExceptionResolver private constructor(
 
             is NotFoundException -> if (e.url.isHttpUrl()) R.string.open_in_browser else 0
             is UnsupportedSourceException -> if (e.manga != null) R.string.alternatives else 0
-            is SSLException,
-            is CertPathValidatorException -> R.string.fix
 
             is ProxyConfigException -> R.string.settings
 

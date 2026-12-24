@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.search.ui.suggestion
 
+import android.os.SystemClock
 import android.text.Editable
 import android.view.KeyEvent
 import android.widget.TextView
@@ -18,18 +19,27 @@ class SearchSuggestionListenerImpl(
 	private val viewModel: SearchSuggestionViewModel,
 ) : SearchSuggestionListener {
 
+	private var lastSubmission: Pair<String, SearchKind>? = null
+	private var lastSubmittedAt = 0L
+
 	override fun onMangaClick(manga: Manga) {
 		router.openDetails(manga)
 	}
 
 	override fun onQueryClick(query: String, kind: SearchKind, submit: Boolean) {
-		if (submit && query.isNotEmpty()) {
-			if (kind == SearchKind.SIMPLE && MangaLinkResolver.isValidLink(query)) {
-				router.openDetails(query.toUri())
+		val normalized = query.trim()
+		if (submit && normalized.isNotEmpty()) {
+			val now = SystemClock.elapsedRealtime()
+			val submission = normalized to kind
+			if (lastSubmission == submission && now - lastSubmittedAt < 500) return
+			lastSubmission = submission
+			lastSubmittedAt = now
+			if (kind == SearchKind.SIMPLE && MangaLinkResolver.isValidLink(normalized)) {
+				router.openDetails(normalized.toUri())
 			} else {
-				router.openSearch(query, kind)
+				router.openSearch(normalized, kind)
 				if (kind != SearchKind.TAG) {
-					viewModel.saveQuery(query)
+					viewModel.saveQuery(normalized)
 				}
 			}
 			searchView.hide()

@@ -43,10 +43,14 @@ fun searchResultsAD(
 
 	bind {
 		binding.textViewTitle.text = item.getTitle(context)
-		binding.buttonMore.isVisible = item.source !== UnknownMangaSource
+		binding.buttonMore.isVisible = item.source !== UnknownMangaSource && !item.unsupported
 		adapter.items = item.list
 		adapter.notifyDataSetChanged()
 		binding.recyclerView.isGone = item.list.isEmpty()
-		binding.textViewError.textAndVisible = item.error?.getDisplayMessage(context.resources)
+		binding.textViewError.textAndVisible = when {
+			item.unsupported -> context.getString(R.string.error_search_not_supported)
+			item.isEmptyResult -> context.getString(R.string.nothing_found)
+			else -> item.error?.getDisplayMessage(context.resources)
+		}
 	}
 }

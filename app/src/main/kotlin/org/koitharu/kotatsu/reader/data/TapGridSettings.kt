@@ -48,9 +48,9 @@ class TapGridSettings @Inject constructor(@ApplicationContext context: Context) 
 
 	fun getAllValues(): Map<String, *> = prefs.all
 
-	fun upsertAll(m: Map<String, *>) = prefs.edit {
-		clear()
-		putAll(m)
+	internal fun restoreGrid(values: Map<String, Any>): Boolean {
+		require(values[KEY_INIT] == true)
+		return prefs.edit().clear().apply { putAll(values) }.commit()
 	}
 
 	private fun initPrefs(withDefaultValues: Boolean) {

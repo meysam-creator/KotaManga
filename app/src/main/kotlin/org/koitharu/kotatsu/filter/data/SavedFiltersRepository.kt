@@ -85,6 +85,12 @@ class SavedFiltersRepository @Inject constructor(
         }
     }
 
+    internal fun restore(source: MangaSource, filters: List<PersistableFilter>): Boolean {
+        val editor = getPrefs(source).edit()
+        filters.forEach { editor.putString(key(it.id), Json.encodeToString(it)) }
+        return editor.commit()
+    }
+
     private fun persist(persistableFilter: PersistableFilter) {
         val prefs = getPrefs(persistableFilter.source)
         val json = Json.encodeToString(persistableFilter)

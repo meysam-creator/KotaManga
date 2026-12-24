@@ -11,6 +11,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.slider.Slider
 import dagger.hilt.android.AndroidEntryPoint
@@ -28,6 +30,8 @@ class ListConfigBottomSheet :
 	Slider.OnChangeListener,
 	MaterialButtonToggleGroup.OnButtonCheckedListener, CompoundButton.OnCheckedChangeListener,
 	AdapterView.OnItemSelectedListener {
+
+	private var selectedOrder = AdapterView.INVALID_POSITION
 
 	private val viewModel by viewModels<ListConfigViewModel>()
 
@@ -67,11 +71,16 @@ class ListConfigBottomSheet :
 				android.R.id.text1,
 				sortOrders.map { binding.spinnerOrder.context.getString(it.titleResId) },
 			)
-			val selected = sortOrders.indexOf(viewModel.getSelectedSortOrder())
-			if (selected >= 0) {
-				binding.spinnerOrder.setSelection(selected, false)
+			binding.spinnerOrder.isEnabled = false
+			binding.spinnerOrder.isSaveEnabled = false
+			viewLifecycleOwner.lifecycleScope.launch {
+				val order = viewModel.getSelectedSortOrder()
+				selectedOrder = sortOrders.indexOf(order)
+				if (selectedOrder < 0) selectedOrder = binding.spinnerOrder.selectedItemPosition
+				binding.spinnerOrder.setSelection(selectedOrder, false)
+				binding.spinnerOrder.onItemSelectedListener = this@ListConfigBottomSheet
+				binding.spinnerOrder.isEnabled = true
 			}
-			binding.spinnerOrder.onItemSelectedListener = this
 			binding.cardOrder.isVisible = true
 		}
 	}
@@ -114,6 +123,8 @@ class ListConfigBottomSheet :
 	override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
 		when (parent.id) {
 			R.id.spinner_order -> {
+				if (selectedOrder == position || position != parent.selectedItemPosition) return
+				selectedOrder = position
 				viewModel.setSortOrder(position)
 				viewBinding?.switchGrouping?.isEnabled = viewModel.isGroupingAvailable
 			}

@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.parser
 
+import org.koitharu.kotatsu.core.network.requiresIntervention
 import kotlinx.coroutines.Dispatchers
 import okhttp3.Interceptor
 import okhttp3.Response
@@ -115,6 +116,8 @@ class ParserMangaRepository(
 			return block()
 		}
 		val initialResult = runCatchingCancellable { block() }
+		val failure = initialResult.exceptionOrNull()
+		if (failure != null && failure.requiresIntervention()) throw failure
 		if (initialResult.isValidResult()) {
 			return initialResult.getOrThrow()
 		}

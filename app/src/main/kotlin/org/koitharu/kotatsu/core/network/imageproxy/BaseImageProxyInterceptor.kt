@@ -1,6 +1,6 @@
 package org.koitharu.kotatsu.core.network.imageproxy
 
-import android.util.Log
+import org.koitharu.kotatsu.core.network.requiresIntervention
 import androidx.collection.ArraySet
 import coil3.intercept.Interceptor
 import coil3.network.HttpException
@@ -14,7 +14,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.HttpStatusException
-import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.core.exceptions.CloudFlareBlockedException
 import org.koitharu.kotatsu.core.util.ext.ensureSuccess
 import org.koitharu.kotatsu.parsers.util.await
@@ -41,7 +40,7 @@ abstract class BaseImageProxyInterceptor : ImageProxyInterceptor {
 		return when (val result = chain.withRequest(newRequest).proceed()) {
 			is SuccessResult -> result
 			is ErrorResult -> {
-				logDebug(result.throwable, newRequest.data)
+				if (result.throwable.requiresIntervention()) return result
 				chain.proceed().also {
 					if (it is SuccessResult && result.throwable.isBlockedByServer()) {
 						blacklist.add(url.host)
@@ -56,7 +55,7 @@ abstract class BaseImageProxyInterceptor : ImageProxyInterceptor {
 		return runCatchingCancellable {
 			okHttp.doCall(newRequest)
 		}.recover { error ->
-			logDebug(error, newRequest.url)
+			if (error.requiresIntervention() || request.method !in setOf("GET", "HEAD")) throw error
 			okHttp.doCall(request).also {
 				if (error.isBlockedByServer()) {
 					blacklist.add(request.url.host)
@@ -71,12 +70,6 @@ abstract class BaseImageProxyInterceptor : ImageProxyInterceptor {
 
 	private suspend fun OkHttpClient.doCall(request: Request): Response {
 		return newCall(request).await().ensureSuccess()
-	}
-
-	private fun logDebug(e: Throwable, url: Any) {
-		if (BuildConfig.DEBUG) {
-			Log.w("ImageProxy", "${e.message}: $url", e)
-		}
 	}
 
 	private fun Throwable.isBlockedByServer(): Boolean {

@@ -14,6 +14,8 @@ import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.db.entity.toMangaTag
 import org.koitharu.kotatsu.core.db.entity.toMangaTagsList
+import org.koitharu.kotatsu.core.parser.MangaRepository
+import org.koitharu.kotatsu.core.parser.ParserMangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.parsers.model.ContentType
@@ -28,6 +30,7 @@ import javax.inject.Inject
 @Reusable
 class MangaSearchRepository @Inject constructor(
 	private val db: MangaDatabase,
+	private val repositories: MangaRepository.Factory,
 	private val sourcesRepository: MangaSourcesRepository,
 	@ApplicationContext private val context: Context,
 	private val recentSuggestions: SearchRecentSuggestions,
@@ -129,19 +132,13 @@ class MangaSearchRepository @Inject constructor(
 	suspend fun getSourcesSuggestion(limit: Int): List<MangaSource> = sourcesRepository.getTopSources(limit)
 
 	fun getSourcesSuggestion(query: String, limit: Int): List<MangaSource> {
-		if (query.length < 3) {
-			return emptyList()
-		}
 		val skipNsfw = settings.isNsfwContentDisabled
-		val sources = sourcesRepository.allMangaSources
-			.filter { x ->
-				(x.contentType != ContentType.HENTAI || !skipNsfw) && x.title.contains(query, ignoreCase = true)
+		return sourcesRepository.allMangaSources
+			.filterNot { skipNsfw && it.contentType == ContentType.HENTAI }
+			.suggestSources(query, limit) { source, host ->
+				val parser = repositories.create(source) as? ParserMangaRepository
+				parser != null && (parser.domain.equals(host, true) || parser.domains.any { it.equals(host, true) })
 			}
-		return if (limit == 0) {
-			sources
-		} else {
-			sources.take(limit)
-		}
 	}
 
 	fun saveSearchQuery(query: String) {

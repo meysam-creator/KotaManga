@@ -1,7 +1,13 @@
 package org.koitharu.kotatsu.backups.data
 
-import androidx.collection.ArrayMap
 import androidx.room.withTransaction
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.koitharu.kotatsu.core.exceptions.BadBackupFormatException
 import dagger.Reusable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
@@ -11,14 +17,10 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
-import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationStrategy
-import kotlinx.serialization.json.DecodeSequenceMode
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.decodeToSequence
 import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.serializer
-import org.json.JSONArray
 import org.json.JSONObject
 import org.koitharu.kotatsu.backups.data.model.BackupIndex
 import org.koitharu.kotatsu.backups.data.model.BookmarkBackup
@@ -32,17 +34,13 @@ import org.koitharu.kotatsu.backups.data.model.StatisticBackup
 import org.koitharu.kotatsu.backups.domain.BackupSection
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.core.util.CompositeResult
 import org.koitharu.kotatsu.core.util.progress.Progress
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
-import org.koitharu.kotatsu.filter.data.PersistableFilter
 import org.koitharu.kotatsu.filter.data.SavedFiltersRepository
-import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.data.TapGridSettings
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 
@@ -148,75 +146,87 @@ class BackupRepository @Inject constructor(
     }
 
     suspend fun restoreBackup(
-        input: ZipInputStream,
+        input: InputStream,
         sections: Set<BackupSection>,
         progress: FlowCollector<Progress>?,
-    ): CompositeResult {
-        progress?.emit(Progress.INDETERMINATE)
-        var commonProgress = Progress(0, sections.size)
-        var entry = input.nextEntry
-        var result = CompositeResult.EMPTY
-        while (entry != null) {
-            val section = BackupSection.of(entry)
-            if (section in sections) {
-                result += when (section) {
-                    BackupSection.INDEX -> CompositeResult.EMPTY // useless in our case
-                    BackupSection.HISTORY -> input.readJsonArray<HistoryBackup>(serializer()).restoreToDb {
-                        upsertManga(it.manga)
-                        getHistoryDao().upsert(it.toEntity())
-                    }
-
-                    BackupSection.CATEGORIES -> input.readJsonArray<CategoryBackup>(serializer()).restoreToDb {
-                        getFavouriteCategoriesDao().upsert(it.toEntity())
-                    }
-
-                    BackupSection.FAVOURITES -> input.readJsonArray<FavouriteBackup>(serializer()).restoreToDb {
-                        upsertManga(it.manga)
-                        getFavouritesDao().upsert(it.toEntity())
-                    }
-
-                    BackupSection.SETTINGS -> input.readMap().let {
-                        settings.upsertAll(it)
-                        CompositeResult.success()
-                    }
-
-                    BackupSection.SETTINGS_READER_GRID -> input.readMap().let {
-                        tapGridSettings.upsertAll(it)
-                        CompositeResult.success()
-                    }
-
-                    BackupSection.BOOKMARKS -> input.readJsonArray<BookmarkBackup>(serializer()).restoreToDb {
-                        upsertManga(it.manga)
-                        getBookmarksDao().upsert(it.bookmarks.map { b -> b.toEntity() })
-                    }
-
-                    BackupSection.SOURCES -> input.readJsonArray<SourceBackup>(serializer()).restoreToDb {
-                        getSourcesDao().upsert(it.toEntity())
-                    }
-
-                    BackupSection.SCROBBLING -> input.readJsonArray<ScrobblingBackup>(serializer()).restoreToDb {
-                        getScrobblingDao().upsert(it.toEntity())
-                    }
-
-                    BackupSection.STATS -> input.readJsonArray<StatisticBackup>(serializer()).restoreToDb {
-                        getStatsDao().upsert(it.toEntity())
-                    }
-
-                    BackupSection.SAVED_FILTERS -> input.readJsonArray<PersistableFilter>(serializer())
-                        .restoreWithoutTransaction {
-                            savedFiltersRepository.save(it)
-                        }
-
-                    null -> CompositeResult.EMPTY // skip unknown entries
-                }
-                progress?.emit(commonProgress)
-                commonProgress++
+        allowMissing: Boolean = false,
+    ): RestoreReport = withContext(Dispatchers.IO) {
+        restoreMutex.withLock {
+            progress?.emit(Progress.INDETERMINATE)
+            val archive = BackupArchive.read(input, sections)
+            val selected = archive.entries.keys
+            if (!allowMissing && !selected.containsAll(sections - BackupSection.INDEX)) {
+                throw BadBackupFormatException(null)
             }
-            input.closeEntry()
-            entry = input.nextEntry
+            val plan = try {
+                RestorePlan(archive)
+            } catch (_: IllegalArgumentException) {
+                throw BadBackupFormatException(null)
+            }
+            val completed = mutableSetOf<BackupSection>()
+            val roomSections = selected - setOf(
+                BackupSection.SETTINGS, BackupSection.SETTINGS_READER_GRID, BackupSection.SAVED_FILTERS,
+            )
+            if (roomSections.isNotEmpty()) {
+                database.withTransaction {
+                    val categories = plan.categories.mapTo(mutableSetOf()) { it.categoryId.toLong() }
+                    if (plan.favourites.isNotEmpty()) {
+                        database.getFavouriteCategoriesDao().findAll().mapTo(categories) { it.categoryId.toLong() }
+                        if (plan.favourites.any { it.categoryId !in categories }) throw BadBackupFormatException(null)
+                    }
+                    val historyIds = plan.history.mapTo(mutableSetOf()) { it.mangaId }
+                    if (plan.stats.isNotEmpty()) {
+                        historyIds.addAll(database.getHistoryDao().findAllIds().asList())
+                        if (plan.stats.any { it.mangaId !in historyIds }) throw BadBackupFormatException(null)
+                    }
+                    with(database) {
+                        for (item in plan.categories) getFavouriteCategoriesDao().upsert(item.toEntity())
+                        for (item in plan.history) {
+                            upsertManga(item.manga)
+                            getHistoryDao().upsert(item.toEntity())
+                        }
+                        for (item in plan.favourites) {
+                            upsertManga(item.manga)
+                            getFavouritesDao().upsert(item.toEntity())
+                        }
+                        for (item in plan.bookmarks) {
+                            upsertManga(item.manga)
+                            getBookmarksDao().upsert(item.bookmarks.map { it.toEntity() })
+                        }
+                        for (item in plan.sources) getSourcesDao().upsert(item.toEntity())
+                        for (item in plan.scrobbling) getScrobblingDao().upsert(item.toEntity())
+                        for (item in plan.stats) getStatsDao().upsert(item.toEntity())
+                    }
+                    currentCoroutineContext().ensureActive()
+                }
+                completed.addAll(roomSections)
+            }
+            // Room has committed. Each subsequent store has its own durability boundary.
+            for (section in selected - roomSections) {
+                currentCoroutineContext().ensureActive()
+                progress?.emit(Progress(completed.size, selected.size))
+                val saved = try {
+                    when (section) {
+                        BackupSection.SETTINGS -> settings.restorePortable(plan.preferences)
+                        BackupSection.SETTINGS_READER_GRID -> tapGridSettings.restoreGrid(plan.grid)
+                        BackupSection.SAVED_FILTERS -> plan.filters.groupBy { it.source }.all { (source, filters) ->
+                            currentCoroutineContext().ensureActive()
+                            savedFiltersRepository.restore(source, filters)
+                        }
+                        else -> error("Unexpected restore section")
+                    }
+                } catch (_: SecurityException) {
+                    false
+                }
+                if (!saved) break
+                completed.add(section)
+            }
+            RestoreReport(completed, selected - completed, plan.skipped)
         }
-        progress?.emit(commonProgress)
-        return result
+    }
+
+    private companion object {
+        val restoreMutex = Mutex()
     }
 
     private suspend fun <T> ZipOutputStream.writeJsonArray(
@@ -241,21 +251,6 @@ class BackupRepository @Inject constructor(
         }
     }
 
-    private fun <T> InputStream.readJsonArray(
-        serializer: DeserializationStrategy<T>,
-    ): Sequence<T> = json.decodeToSequence(this, serializer, DecodeSequenceMode.ARRAY_WRAPPED)
-
-    private fun InputStream.readMap(): Map<String, Any?> {
-        val jo = JSONArray(readString()).getJSONObject(0)
-        val map = ArrayMap<String, Any?>(jo.length())
-        val keys = jo.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            map[key] = jo.get(key)
-        }
-        return map
-    }
-
     private fun ZipOutputStream.writeString(
         section: BackupSection,
         data: String,
@@ -273,16 +268,7 @@ class BackupRepository @Inject constructor(
 
     private fun OutputStream.write(str: String) = write(str.toByteArray())
 
-    private fun InputStream.readString(): String = readBytes().decodeToString()
-
-    private fun dumpSettings(): String {
-        val map = settings.getAllValues().toMutableMap()
-        map.remove(AppSettings.KEY_APP_PASSWORD)
-        map.remove(AppSettings.KEY_PROXY_PASSWORD)
-        map.remove(AppSettings.KEY_PROXY_LOGIN)
-        map.remove(AppSettings.KEY_INCOGNITO_MODE)
-        return JSONObject(map).toString()
-    }
+    private fun dumpSettings() = JSONObject(BackupPreferences.export(settings.getAllValues())).toString()
 
     private fun dumpReaderGridSettings(): String {
         return JSONObject(tapGridSettings.getAllValues()).toString()
@@ -292,23 +278,5 @@ class BackupRepository @Inject constructor(
         val tags = manga.tags.map { it.toEntity() }
         getTagsDao().upsert(tags)
         getMangaDao().upsert(manga.toEntity(), tags)
-    }
-
-    private suspend inline fun <T> Sequence<T>.restoreToDb(crossinline block: suspend MangaDatabase.(T) -> Unit): CompositeResult {
-        return fold(CompositeResult.EMPTY) { result, item ->
-            result + runCatchingCancellable {
-                database.withTransaction {
-                    database.block(item)
-                }
-            }
-        }
-    }
-
-    private suspend inline fun <T> Sequence<T>.restoreWithoutTransaction(crossinline block: suspend (T) -> Unit): CompositeResult {
-        return fold(CompositeResult.EMPTY) { result, item ->
-            result + runCatchingCancellable {
-                block(item)
-            }
-        }
     }
 }

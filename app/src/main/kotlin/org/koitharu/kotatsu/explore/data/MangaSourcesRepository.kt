@@ -71,13 +71,7 @@ class MangaSourcesRepository @Inject constructor(
 			}
 	}
 
-	suspend fun getPinnedSources(): Set<MangaSource> {
-		assimilateNewSources()
-		val skipNsfw = settings.isNsfwContentDisabled
-		return dao.findAllPinned().mapNotNullToSet {
-			it.source.toMangaSourceOrNull()?.takeUnless { x -> skipNsfw && x.isNsfw() }
-		}
-	}
+	suspend fun getPinnedSources(): Set<MangaSource> = getEnabledSources().effectivePins()
 
 	suspend fun getTopSources(limit: Int): List<MangaSource> {
 		assimilateNewSources()
@@ -279,9 +273,14 @@ class MangaSourcesRepository @Inject constructor(
 	}
 
 	suspend fun setIsPinned(sources: Collection<MangaSource>, isPinned: Boolean): ReversibleHandle {
-		setSourcesPinnedImpl(sources, isPinned)
+		val changed = db.withTransaction {
+			val pinned = dao.findAllPinned().mapToSet { it.source }
+			changePins(sources.mapToSet { it.name }, pinned, isPinned, dao::setPinned)
+		}
 		return ReversibleHandle {
-			setSourcesEnabledImpl(sources, !isPinned)
+			db.withTransaction {
+				for (name in changed) dao.setPinned(name, !isPinned)
+			}
 		}
 	}
 
@@ -310,18 +309,6 @@ class MangaSourcesRepository @Inject constructor(
 			result.remove(e.source.toMangaSourceOrNull() ?: continue)
 		}
 		return result
-	}
-
-	private suspend fun setSourcesPinnedImpl(sources: Collection<MangaSource>, isPinned: Boolean) {
-		if (sources.size == 1) { // fast path
-			dao.setPinned(sources.first().name, isPinned)
-			return
-		}
-		db.withTransaction {
-			for (source in sources) {
-				dao.setPinned(source.name, isPinned)
-			}
-		}
 	}
 
 	private fun observeExternalSources(): Flow<List<ExternalMangaSource>> {
